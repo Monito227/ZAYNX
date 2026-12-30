@@ -1,0 +1,62 @@
+const express=require('express'),{Pool}=require('pg'),crypto=require('crypto'),fs=require('fs'),path=require('path'),{promisify}=require('util');
+if(!process.env.DATABASE_URL){console.error('Falta DATABASE_URL');process.exit(1)}
+const db=new Pool({connectionString:process.env.DATABASE_URL});db.on('error',e=>console.error(e.message));
+const q=async(s,p)=>(await db.query(s,p)).rows;
+const scrypt=promisify(crypto.scrypt),sha=s=>crypto.createHash('sha256').update(s).digest('hex');
+const prod=process.env.NODE_ENV==='production',DAYS=30,app=express();
+app.set('trust proxy',1);app.disable('x-powered-by');app.use(express.json({limit:'50kb'}));
+app.use((req,res,next)=>{const n=res.locals.nonce=crypto.randomBytes(16).toString('base64');res.set({'Content-Security-Policy':`default-src 'self'; script-src 'nonce-${n}'; img-src 'self' https: data:; style-src 'nonce-${n}' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`,'X-Content-Type-Options':'nosniff','Referrer-Policy':'strict-origin-when-cross-origin'});
+ if(prod)res.set('Strict-Transport-Security','max-age=31536000');
+ if(req.path.startsWith('/api'))res.set('Cache-Control','no-store');
+ if(req.method!=='GET'&&req.method!=='HEAD'){const o=req.get('origin');let ok=req.get('x-zx')==='1';try{if(o&&new URL(o).host!==req.get('host'))ok=false}catch{ok=false}if(!ok)return res.status(403).json({error:'Solicitud rechazada'})}
+ next()});
+const fail=(res,msg,c=400)=>res.status(c).json({error:msg});
+const hits=new Map();
+function limit(req,res,next){const now=Date.now();let h=hits.get(req.ip);if(!h||now>h.until)hits.set(req.ip,h={n:0,until:now+9e5});if(++h.n>8)return fail(res,'Demasiados intentos. Espera 15 minutos.',429);next()}
+const token=req=>/(?:^|; )sid=([a-f0-9]{64})/.exec(req.headers.cookie||'')?.[1];
+const cookie=(res,v,age)=>res.set('Set-Cookie',`sid=${v}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${prod?'; Secure':''}`);
+async function start(res){const t=crypto.randomBytes(32).toString('hex');await q(`INSERT INTO sessions VALUES($1,now()+interval '${DAYS} days')`,[sha(t)]);cookie(res,t,DAYS*86400)}
+async function session(req,res){const t=token(req);if(!t)return false;const r=await q(`UPDATE sessions SET expires=now()+interval '${DAYS} days' WHERE token=$1 AND expires>now() RETURNING 1`,[sha(t)]);if(r.length)cookie(res,t,DAYS*86400);return r.length>0}
+const auth=async(req,res,next)=>await session(req,res)?next():fail(res,'Inicia sesión',401);
+app.get('/health',async(req,res)=>{await q('SELECT 1');res.send('ok')});
+app.get('/api/status',async(req,res)=>res.json({configured:(await q('SELECT 1 FROM admin')).length>0,auth:await session(req,res)}));
+app.post('/api/setup',limit,async(req,res)=>{const{key='',username='',password='',confirm=''}=req.body||{},real=process.env.SETUP_KEY||'';
+ if(real.length<16||!crypto.timingSafeEqual(Buffer.from(sha(String(key))),Buffer.from(sha(real))))return fail(res,'Clave de instalación no válida',403);
+ if(String(username).trim().length<3||String(password).length<12||password!==confirm)return fail(res,'Usuario de 3+ caracteres y contraseña de 12+, iguales en ambos campos');
+ const salt=crypto.randomBytes(16).toString('hex'),hash=salt+':'+(await scrypt(String(password),salt,64)).toString('hex');
+ const r=await q('INSERT INTO admin VALUES(1,$1,$2) ON CONFLICT DO NOTHING RETURNING id',[String(username).trim(),hash]);
+ if(!r.length)return fail(res,'La cuenta ya existe',409);await start(res);res.json({ok:true})});
+app.post('/api/login',limit,async(req,res)=>{const{username='',password=''}=req.body||{},[a]=await q('SELECT * FROM admin');
+ const[salt,h]=(a?.hash||'x:'+'0'.repeat(128)).split(':'),got=await scrypt(String(password).slice(0,200),salt,64);
+ if(!crypto.timingSafeEqual(got,Buffer.from(h,'hex'))||a?.username!==String(username).trim())return fail(res,'Usuario o contraseña incorrectos',401);
+ hits.delete(req.ip);await q('DELETE FROM sessions WHERE expires<now()');await start(res);res.json({ok:true})});
+app.post('/api/logout',auth,async(req,res)=>{await q('DELETE FROM sessions WHERE token=$1',[sha(token(req))]);cookie(res,'',0);res.json({ok:true})});
+app.post('/api/logout-all',auth,async(req,res)=>{await q('DELETE FROM sessions');cookie(res,'',0);res.json({ok:true})});
+const settings=async()=>(await q('SELECT data FROM settings'))[0].data;
+const all=()=>q('SELECT * FROM records ORDER BY position,id');
+app.get('/api/public',async(req,res)=>{const rows=(await all()).filter(r=>r.visible),cats=rows.filter(r=>r.kind==='category');
+ const events=rows.filter(r=>r.kind==='event').sort((a,b)=>b.data.date.localeCompare(a.data.date)).map(e=>new Date(e.data.date+'T00:00:00-06:00')>Date.now()?{sealed:true,date:e.data.date}:e.data);
+ res.json({settings:await settings(),events,categories:cats.map(c=>({id:c.id,...c.data,items:rows.filter(r=>r.kind==='item'&&r.parent===c.id).map(r=>r.data)}))})});
+app.get('/api/admin',auth,async(req,res)=>res.json({settings:await settings(),records:await all()}));
+const FIELDS=['title','description','icon','url','image','date','tag','status'];
+const SET=['name','bio','phrase','activities','interests','skills','creative','goals','seoTitle','seoDescription','cover','favicon'];
+const URLS=['url','image','cover','favicon'];
+function clean(src={},keys){const o={};for(const k of keys){const v=String(src[k]??'').trim().slice(0,1000);if(v&&URLS.includes(k)&&!/^(https:\/\/|mailto:|tel:)[^\s]+$/i.test(v))throw Object.assign(Error('Enlace no válido en '+k+': usa https://, mailto: o tel:'),{status:400});o[k]=v}return o}
+async function record(body){const{kind,parent,visible}=body||{},data=clean(body?.data,FIELDS);
+ if(!['category','item','event'].includes(kind)||!data.title)throw Object.assign(Error('El título es obligatorio'),{status:400});
+ if(kind==='event'&&!/^\d{4}-\d\d-\d\d$/.test(data.date))throw Object.assign(Error('La fecha es obligatoria'),{status:400});
+ let p=null;if(kind==='item'){p=Number(parent)||0;if(!(await q("SELECT 1 FROM records WHERE id=$1 AND kind='category'",[p])).length)throw Object.assign(Error('Elige una categoría'),{status:400})}
+ return[kind,p,data,visible!==false]}
+app.post('/api/records',auth,async(req,res)=>{await q('INSERT INTO records(kind,parent,data,visible,position) VALUES($1,$2,$3,$4,(SELECT coalesce(max(position),0)+1 FROM records))',await record(req.body));res.json({ok:true})});
+app.put('/api/records/:id',auth,async(req,res)=>{await q('UPDATE records SET parent=$2,data=$3,visible=$4 WHERE kind=$1 AND id=$5',[...await record(req.body),Number(req.params.id)||0]);res.json({ok:true})});
+app.delete('/api/records/:id',auth,async(req,res)=>{await q('DELETE FROM records WHERE id=$1',[Number(req.params.id)||0]);res.json({ok:true})});
+app.put('/api/reorder',auth,async(req,res)=>{const ids=(req.body?.ids||[]).map(Number).filter(Number.isInteger);await q('UPDATE records r SET position=x.n FROM unnest($1::int[]) WITH ORDINALITY x(id,n) WHERE r.id=x.id',[ids]);res.json({ok:true})});
+app.put('/api/settings',auth,async(req,res)=>{await q('UPDATE settings SET data=$1',[clean(req.body,SET)]);res.json({ok:true})});
+const pub=path.join(__dirname,'public'),esc=s=>String(s||'').replace(/[&<>"']/g,c=>`&#${c.charCodeAt(0)};`);
+app.get(['/','/admin'],async(req,res)=>{const s=await settings();if(req.path!=='/')res.set('X-Robots-Tag','noindex');
+ res.send(fs.readFileSync(path.join(pub,'index.html'),'utf8').replace(/\{\{(\w+)\}\}/g,(m,k)=>k==='nonce'?res.locals.nonce:esc(k==='favicon'?s.favicon||'data:,':s[k])))});
+app.use((e,req,res,next)=>{if(!e.status)console.error(e);fail(res,e.status?e.message:'Error del servidor',e.status||500)});
+(async()=>{await q('CREATE TABLE IF NOT EXISTS migrations(name text PRIMARY KEY)');
+ for(const f of fs.readdirSync(path.join(__dirname,'migrations')).sort()){if((await q('SELECT 1 FROM migrations WHERE name=$1',[f])).length)continue;
+  const c=await db.connect();try{await c.query('BEGIN');await c.query(fs.readFileSync(path.join(__dirname,'migrations',f),'utf8'));await c.query('INSERT INTO migrations VALUES($1)',[f]);await c.query('COMMIT')}catch(e){await c.query('ROLLBACK');throw e}finally{c.release()}}
+ app.listen(process.env.PORT||3000,()=>console.log('ZAYNX listo'))})().catch(e=>{console.error(e);process.exit(1)});
