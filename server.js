@@ -39,9 +39,16 @@ app.get('/api/public',async(req,res)=>{const rows=(await all()).filter(r=>r.visi
  res.json({settings:await settings(),events,categories:cats.map(c=>({id:c.id,...c.data,items:rows.filter(r=>r.kind==='item'&&r.parent===c.id).map(r=>r.data)}))})});
 app.get('/api/admin',auth,async(req,res)=>res.json({settings:await settings(),records:await all(),user:(await q('SELECT username FROM admin'))[0].username}));
 const FIELDS=['title','description','icon','url','download','image','date','tag','status'];
-const SET=['name','bio','phrase','activities','interests','skills','creative','goals','seoTitle','seoDescription','cover','favicon'];
+const THEME_KEYS=['themeBg','themeSurface','themeBorder','themeText','themeMuted','themeAccent'];
+const SET=['name','bio','phrase','activities','interests','skills','creative','goals','seoTitle','seoDescription','cover','favicon',...THEME_KEYS];
 const URLS=['url','download','image','cover','favicon'];
-function clean(src={},keys){const o={};for(const k of keys){const v=String(src[k]??'').trim().slice(0,1000);if(v&&URLS.includes(k)&&!/^(https:\/\/|mailto:|tel:)[^\s]+$/i.test(v)&&!( ['image','cover','favicon'].includes(k) && /^\/api\/images\/[a-f0-9]{32}$/.test(v)))throw Object.assign(Error('Enlace no válido en '+k+': usa https://, mailto: o tel:'),{status:400});o[k]=v}return o}
+function clean(src={},keys){const o={};for(const k of keys){const raw=src[k];if(raw===undefined)continue;const v=String(raw).trim().slice(0,1000);if(THEME_KEYS.includes(k)&&v&&!/^#[0-9a-f]{6}$/i.test(v))throw Object.assign(Error('Color no válido en '+k+': usa el selector de color'),{status:400});if(v&&URLS.includes(k)&&!/^(https:\/\/|mailto:|tel:)[^\s]+$/i.test(v)&&!( ['image','cover','favicon'].includes(k) && /^\/api\/images\/[a-f0-9]{32}$/.test(v)))throw Object.assign(Error('Enlace no válido en '+k+': usa https://, mailto: o tel:'),{status:400});o[k]=v}return o}
+const rgb=h=>[1,3,5].map(i=>parseInt(h.slice(i,i+2),16)/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);
+const contrast=(a,b)=>{const lum=h=>{const c=rgb(h);return .2126*c[0]+.7152*c[1]+.0722*c[2]};const x=lum(a),y=lum(b);return (Math.max(x,y)+.05)/(Math.min(x,y)+.05)};
+const THEME_DEFAULTS={themeBg:'#0b0f12',themeSurface:'#121a1e',themeBorder:'#253239',themeText:'#e8f0ed',themeMuted:'#98a7a0',themeAccent:'#b6ff2e'};
+function themeValues(s){const v={...THEME_DEFAULTS};for(const k of THEME_KEYS)if(typeof s?.[k]==='string'&&/^#[0-9a-f]{6}$/i.test(s[k]))v[k]=s[k];return v}
+function validTheme(v){return contrast(v.themeText,v.themeBg)>=4.5&&contrast(v.themeText,v.themeSurface)>=4.5&&contrast(v.themeMuted,v.themeBg)>=4.5&&contrast(v.themeAccent,v.themeBg)>=3&&contrast(v.themeAccent,v.themeSurface)>=3}
+function themeStyle(s){let v=themeValues(s);if(!validTheme(v))v=THEME_DEFAULTS;const onAccent=contrast('#000000',v.themeAccent)>=contrast('#ffffff',v.themeAccent)?'#000000':'#ffffff';return `:root{--bg:${v.themeBg};--s:${v.themeSurface};--l:${v.themeBorder};--t:${v.themeText};--m:${v.themeMuted};--g:${v.themeAccent};--on-g:${onAccent};color-scheme:dark}`}
 async function record(body){const{kind,parent,visible}=body||{},data=clean(body?.data,FIELDS);
  if(!['category','item','event'].includes(kind)||!data.title)throw Object.assign(Error('El título es obligatorio'),{status:400});
  if(kind==='event'&&!/^\d{4}-\d\d-\d\d$/.test(data.date))throw Object.assign(Error('La fecha es obligatoria'),{status:400});
@@ -51,12 +58,12 @@ app.post('/api/records',auth,async(req,res)=>{await q('INSERT INTO records(kind,
 app.put('/api/records/:id',auth,async(req,res)=>{await q('UPDATE records SET parent=$2,data=$3,visible=$4 WHERE kind=$1 AND id=$5',[...await record(req.body),Number(req.params.id)||0]);res.json({ok:true})});
 app.delete('/api/records/:id',auth,async(req,res)=>{await q('DELETE FROM records WHERE id=$1',[Number(req.params.id)||0]);res.json({ok:true})});
 app.put('/api/reorder',auth,async(req,res)=>{const ids=(req.body?.ids||[]).map(Number).filter(Number.isInteger);await q('UPDATE records r SET position=x.n FROM unnest($1::int[]) WITH ORDINALITY x(id,n) WHERE r.id=x.id',[ids]);res.json({ok:true})});
-app.put('/api/settings',auth,async(req,res)=>{await q('UPDATE settings SET data=$1',[clean(req.body,SET)]);res.json({ok:true})});
+app.put('/api/settings',auth,async(req,res)=>{const patch=clean(req.body,SET);if(Object.keys(patch).some(k=>THEME_KEYS.includes(k))&&!validTheme(themeValues({...((await settings())||{}),...patch})))return fail(res,'Los colores deben mantener contraste accesible: texto 4.5:1 y acento 3:1.');const cur=await settings()||{};await q('UPDATE settings SET data=$1::jsonb',[JSON.stringify({...cur,...patch})]);res.json({ok:true})});
 app.post('/api/upload',auth,async(req,res)=>{const m=/^data:(image\/(?:jpeg|png));base64,([A-Za-z0-9+/=]+)$/.exec(String(req.body?.image||''));if(!m)return fail(res,'Imagen no válida');const buf=Buffer.from(m[2],'base64');if(!buf.length||buf.length>2*1024*1024)return fail(res,'La foto es demasiado grande (máx. 2 MB)');const jpg=buf.length>3&&buf[0]===255&&buf[1]===216&&buf[2]===255;const png=buf.length>8&&buf.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex'));if(!(m[1]==='image/jpeg'&&jpg||m[1]==='image/png'&&png))return fail(res,'El formato de la foto no es válido');const id=crypto.randomBytes(16).toString('hex');await q('INSERT INTO images(id,data,mime) VALUES($1,$2,$3)',[id,buf,m[1]]);res.json({url:'/api/images/'+id})});
 app.get('/api/images/:id',async(req,res)=>{if(!/^[a-f0-9]{32}$/.test(req.params.id))return fail(res,'Imagen no encontrada',404);const r=await q('SELECT data,mime FROM images WHERE id=$1',[req.params.id]);if(!r.length)return fail(res,'Imagen no encontrada',404);res.set({'Content-Type':r[0].mime,'Cache-Control':'public, max-age=31536000, immutable'});res.send(r[0].data)});
 const pub=path.join(__dirname,'public'),esc=s=>String(s||'').replace(/[&<>"']/g,c=>`&#${c.charCodeAt(0)};`);
 app.get(['/','/admin'],async(req,res)=>{const s=await settings();if(req.path!=='/')res.set('X-Robots-Tag','noindex');
- res.send(fs.readFileSync(path.join(pub,'index.html'),'utf8').replace(/\{\{(\w+)\}\}/g,(m,k)=>k==='nonce'?res.locals.nonce:esc(k==='favicon'?s.favicon||'data:,':s[k])))});
+ res.send(fs.readFileSync(path.join(pub,'index.html'),'utf8').replace(/\{\{(\w+)\}\}/g,(m,k)=>k==='nonce'?res.locals.nonce:k==='themeStyle'?themeStyle(s):esc(k==='favicon'?s.favicon||'data:,':s[k])))});
 app.use((e,req,res,next)=>{if(!e.status)console.error(e);fail(res,e.status?e.message:'Error del servidor',e.status||500)});
 (async()=>{await q('CREATE TABLE IF NOT EXISTS migrations(name text PRIMARY KEY)');
  for(const f of fs.readdirSync(path.join(__dirname,'migrations')).sort()){if((await q('SELECT 1 FROM migrations WHERE name=$1',[f])).length)continue;
