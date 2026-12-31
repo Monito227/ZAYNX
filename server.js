@@ -37,10 +37,10 @@ const all=()=>q('SELECT * FROM records ORDER BY position,id');
 app.get('/api/public',async(req,res)=>{const rows=(await all()).filter(r=>r.visible),cats=rows.filter(r=>r.kind==='category');
  const events=rows.filter(r=>r.kind==='event').sort((a,b)=>b.data.date.localeCompare(a.data.date)).map(e=>new Date(e.data.date+'T00:00:00-06:00')>Date.now()?{sealed:true,date:e.data.date}:e.data);
  res.json({settings:await settings(),events,categories:cats.map(c=>({id:c.id,...c.data,items:rows.filter(r=>r.kind==='item'&&r.parent===c.id).map(r=>r.data)}))})});
-app.get('/api/admin',auth,async(req,res)=>res.json({settings:await settings(),records:await all()}));
-const FIELDS=['title','description','icon','url','image','date','tag','status'];
+app.get('/api/admin',auth,async(req,res)=>res.json({settings:await settings(),records:await all(),user:(await q('SELECT username FROM admin'))[0].username}));
+const FIELDS=['title','description','icon','url','download','image','date','tag','status'];
 const SET=['name','bio','phrase','activities','interests','skills','creative','goals','seoTitle','seoDescription','cover','favicon'];
-const URLS=['url','image','cover','favicon'];
+const URLS=['url','download','image','cover','favicon'];
 function clean(src={},keys){const o={};for(const k of keys){const v=String(src[k]??'').trim().slice(0,1000);if(v&&URLS.includes(k)&&!/^(https:\/\/|mailto:|tel:)[^\s]+$/i.test(v))throw Object.assign(Error('Enlace no válido en '+k+': usa https://, mailto: o tel:'),{status:400});o[k]=v}return o}
 async function record(body){const{kind,parent,visible}=body||{},data=clean(body?.data,FIELDS);
  if(!['category','item','event'].includes(kind)||!data.title)throw Object.assign(Error('El título es obligatorio'),{status:400});
