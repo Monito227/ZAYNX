@@ -11,7 +11,8 @@ app.use((req,res,next)=>{const n=res.locals.nonce=crypto.randomBytes(16).toStrin
  if(req.method!=='GET'&&req.method!=='HEAD'){const o=req.get('origin');let ok=req.get('x-zx')==='1';try{if(o&&new URL(o).host!==req.get('host'))ok=false}catch{ok=false}if(!ok)return res.status(403).json({error:'Solicitud rechazada'})}
  next()});
 const fail=(res,msg,c=400)=>res.status(c).json({error:msg});
-const hits=new Map();
+const hits=new Map(),guestHits=new Map();
+function guestLimit(req,res,next){const now=Date.now(),key=req.ip;let h=guestHits.get(key);if(!h||now-h.start>=600000)guestHits.set(key,h={n:0,start:now});if(++h.n>3)return fail(res,'Has enviado demasiados mensajes. Intenta más tarde.',429);next()}
 function limit(req,res,next){const now=Date.now();let h=hits.get(req.ip);if(!h||now>h.until)hits.set(req.ip,h={n:0,until:now+9e5});if(++h.n>8)return fail(res,'Demasiados intentos. Espera 15 minutos.',429);next()}
 const token=req=>/(?:^|; )sid=([a-f0-9]{64})/.exec(req.headers.cookie||'')?.[1];
 const cookie=(res,v,age)=>res.set('Set-Cookie',`sid=${v}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${prod?'; Secure':''}`);
@@ -36,10 +37,16 @@ const settings=async()=>(await q('SELECT data FROM settings'))[0].data;
 const all=()=>q('SELECT * FROM records ORDER BY position,id');
 app.get('/api/public',async(req,res)=>{const rows=await all(),visible=rows.filter(r=>r.visible),cats=visible.filter(r=>r.kind==='category'),stored=await settings(),featuredRow=/^\d+$/.test(String(stored.featuredId||''))?rows.find(r=>r.kind==='item'&&String(r.id)===String(stored.featuredId)&&r.visible&&cats.some(c=>c.id===r.parent)):null;
  const events=visible.filter(r=>r.kind==='event').sort((a,b)=>b.data.date.localeCompare(a.data.date)).map(e=>new Date(e.data.date+'T00:00:00-06:00')>Date.now()?{sealed:true,date:e.data.date}:e.data);
+ const news=visible.filter(r=>r.kind==='news').sort((a,b)=>String(b.data.date).localeCompare(String(a.data.date))||b.id-a.id).slice(0,10).map(r=>({id:r.id,...r.data}));
  const publicSettings={...stored};delete publicSettings.featuredId;if(featuredRow)publicSettings.featured={id:featuredRow.id,title:featuredRow.data.title,description:featuredRow.data.description||'',image:featuredRow.data.image||'',url:featuredRow.data.url||'',status:featuredRow.data.status||''};
- res.json({settings:publicSettings,events,categories:cats.map(c=>({id:c.id,...c.data,items:visible.filter(r=>r.kind==='item'&&r.parent===c.id).map(r=>r.data)}))})});
+ res.json({settings:publicSettings,events,news,categories:cats.map(c=>({id:c.id,...c.data,items:visible.filter(r=>r.kind==='item'&&r.parent===c.id).map(r=>r.data)}))})});
+app.get('/api/guestbook',async(req,res)=>res.json(await q('SELECT id,name,message,created_at FROM guestbook WHERE approved=true ORDER BY created_at DESC,id DESC LIMIT 50')));
+app.post('/api/guestbook',guestLimit,async(req,res)=>{const b=req.body||{};if(String(b.website||'').trim())return res.json({ok:true});const cleanText=x=>String(x||'').replace(/[\x00-\x1f\x7f-\x9f]/g,'').trim();const name=cleanText(b.name),message=cleanText(b.message);if(!name||name.length>40)return fail(res,'El nombre debe tener entre 1 y 40 caracteres');if(!message||message.length>500)return fail(res,'El mensaje debe tener entre 1 y 500 caracteres');const rows=await q('INSERT INTO guestbook(name,message,approved) VALUES($1,$2,false) RETURNING id,name,message,created_at',[name,message]);res.json({ok:true,entry:rows[0]})});
+app.get('/api/admin/guestbook',auth,async(req,res)=>res.json(await q('SELECT * FROM guestbook ORDER BY created_at DESC,id DESC')));
+app.post('/api/admin/guestbook/:id/approve',auth,async(req,res)=>{await q('UPDATE guestbook SET approved=true WHERE id=$1',[Number(req.params.id)||0]);res.json({ok:true})});
+app.delete('/api/admin/guestbook/:id',auth,async(req,res)=>{await q('DELETE FROM guestbook WHERE id=$1',[Number(req.params.id)||0]);res.json({ok:true})});
 app.get('/api/admin',auth,async(req,res)=>res.json({settings:await settings(),records:await all(),user:(await q('SELECT username FROM admin'))[0].username}));
-const FIELDS=['title','description','icon','url','download','image','date','tag','status'];
+const FIELDS=['title','description','icon','url','download','image','date','tag','status','body'];
 const THEME_KEYS=['themeBg','themeSurface','themeBorder','themeText','themeMuted','themeAccent'];
 const SET=['name','bio','phrase','activities','interests','skills','creative','goals','seoTitle','seoDescription','cover','favicon','nowText','featuredId',...THEME_KEYS];
 const URLS=['url','download','image','cover','favicon'];
@@ -50,9 +57,10 @@ const THEME_DEFAULTS={themeBg:'#0b0f12',themeSurface:'#121a1e',themeBorder:'#253
 function themeValues(s){const v={...THEME_DEFAULTS};for(const k of THEME_KEYS)if(typeof s?.[k]==='string'&&/^#[0-9a-f]{6}$/i.test(s[k]))v[k]=s[k];return v}
 function validTheme(v){return contrast(v.themeText,v.themeBg)>=4.5&&contrast(v.themeText,v.themeSurface)>=4.5&&contrast(v.themeMuted,v.themeBg)>=4.5&&contrast(v.themeAccent,v.themeBg)>=3&&contrast(v.themeAccent,v.themeSurface)>=3}
 function themeStyle(s){let v=themeValues(s);if(!validTheme(v))v=THEME_DEFAULTS;const onAccent=contrast('#000000',v.themeAccent)>=contrast('#ffffff',v.themeAccent)?'#000000':'#ffffff';return `:root{--bg:${v.themeBg};--s:${v.themeSurface};--l:${v.themeBorder};--t:${v.themeText};--m:${v.themeMuted};--g:${v.themeAccent};--on-g:${onAccent};color-scheme:dark}`}
-async function record(body){const{kind,parent,visible}=body||{},data=clean(body?.data,FIELDS);
- if(!['category','item','event'].includes(kind)||!data.title)throw Object.assign(Error('El título es obligatorio'),{status:400});
- if(kind==='event'&&!/^\d{4}-\d\d-\d\d$/.test(data.date))throw Object.assign(Error('La fecha es obligatoria'),{status:400});
+async function record(body){const{kind,parent,visible}=body||{},data=clean(body?.data,FIELDS),rawTitle=String(body?.data?.title||'').trim(),rawBody=String(body?.data?.body||'').trim();
+ if(!['category','item','event','news'].includes(kind)||!data.title)throw Object.assign(Error('El título es obligatorio'),{status:400});
+ if(kind==='news'){data.title=rawTitle;data.body=rawBody;if(!rawTitle||rawTitle.length>120)throw Object.assign(Error('El título de la novedad es obligatorio y debe tener máximo 120 caracteres'),{status:400});if(!rawBody||rawBody.length>1000)throw Object.assign(Error('El texto de la novedad es obligatorio y debe tener máximo 1000 caracteres'),{status:400});if(body?.data?.date&& !/^\d{4}-\d\d-\d\d$/.test(body.data.date))throw Object.assign(Error('La fecha debe tener formato YYYY-MM-DD'),{status:400});data.date=body?.data?.date||new Date().toISOString().slice(0,10)}
+ if((kind==='event'||kind==='news')&&!/^\d{4}-\d\d-\d\d$/.test(data.date))throw Object.assign(Error('La fecha es obligatoria'),{status:400});
  let p=null;if(kind==='item'){p=Number(parent)||0;if(!(await q("SELECT 1 FROM records WHERE id=$1 AND kind='category'",[p])).length)throw Object.assign(Error('Elige una categoría'),{status:400})}
  return[kind,p,data,visible!==false]}
 app.post('/api/records',auth,async(req,res)=>{await q('INSERT INTO records(kind,parent,data,visible,position) VALUES($1,$2,$3,$4,(SELECT coalesce(max(position),0)+1 FROM records))',await record(req.body));res.json({ok:true})});
