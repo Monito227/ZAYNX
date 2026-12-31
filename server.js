@@ -4,8 +4,8 @@ const db=new Pool({connectionString:process.env.DATABASE_URL});db.on('error',e=>
 const q=async(s,p)=>(await db.query(s,p)).rows;
 const scrypt=promisify(crypto.scrypt),sha=s=>crypto.createHash('sha256').update(s).digest('hex');
 const prod=process.env.NODE_ENV==='production',DAYS=30,app=express();
-app.set('trust proxy',1);app.disable('x-powered-by');app.use(express.json({limit:'50kb'}));
-app.use((req,res,next)=>{const n=res.locals.nonce=crypto.randomBytes(16).toString('base64');res.set({'Content-Security-Policy':`default-src 'self'; script-src 'nonce-${n}'; img-src 'self' https: data:; style-src 'nonce-${n}' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`,'X-Content-Type-Options':'nosniff','Referrer-Policy':'strict-origin-when-cross-origin'});
+app.set('trust proxy',1);app.disable('x-powered-by');app.use(express.json({limit:'4mb'}));
+app.use((req,res,next)=>{const n=res.locals.nonce=crypto.randomBytes(16).toString('base64');res.set({'Content-Security-Policy':`default-src 'self'; script-src 'nonce-${n}'; img-src 'self' https: data: blob:; style-src 'nonce-${n}' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`,'X-Content-Type-Options':'nosniff','Referrer-Policy':'strict-origin-when-cross-origin'});
  if(prod)res.set('Strict-Transport-Security','max-age=31536000');
  if(req.path.startsWith('/api'))res.set('Cache-Control','no-store');
  if(req.method!=='GET'&&req.method!=='HEAD'){const o=req.get('origin');let ok=req.get('x-zx')==='1';try{if(o&&new URL(o).host!==req.get('host'))ok=false}catch{ok=false}if(!ok)return res.status(403).json({error:'Solicitud rechazada'})}
@@ -41,7 +41,7 @@ app.get('/api/admin',auth,async(req,res)=>res.json({settings:await settings(),re
 const FIELDS=['title','description','icon','url','download','image','date','tag','status'];
 const SET=['name','bio','phrase','activities','interests','skills','creative','goals','seoTitle','seoDescription','cover','favicon'];
 const URLS=['url','download','image','cover','favicon'];
-function clean(src={},keys){const o={};for(const k of keys){const v=String(src[k]??'').trim().slice(0,1000);if(v&&URLS.includes(k)&&!/^(https:\/\/|mailto:|tel:)[^\s]+$/i.test(v))throw Object.assign(Error('Enlace no válido en '+k+': usa https://, mailto: o tel:'),{status:400});o[k]=v}return o}
+function clean(src={},keys){const o={};for(const k of keys){const v=String(src[k]??'').trim().slice(0,1000);if(v&&URLS.includes(k)&&!/^(https:\/\/|mailto:|tel:)[^\s]+$/i.test(v)&&!( ['image','cover','favicon'].includes(k) && /^\/api\/images\/[a-f0-9]{32}$/.test(v)))throw Object.assign(Error('Enlace no válido en '+k+': usa https://, mailto: o tel:'),{status:400});o[k]=v}return o}
 async function record(body){const{kind,parent,visible}=body||{},data=clean(body?.data,FIELDS);
  if(!['category','item','event'].includes(kind)||!data.title)throw Object.assign(Error('El título es obligatorio'),{status:400});
  if(kind==='event'&&!/^\d{4}-\d\d-\d\d$/.test(data.date))throw Object.assign(Error('La fecha es obligatoria'),{status:400});
@@ -52,6 +52,8 @@ app.put('/api/records/:id',auth,async(req,res)=>{await q('UPDATE records SET par
 app.delete('/api/records/:id',auth,async(req,res)=>{await q('DELETE FROM records WHERE id=$1',[Number(req.params.id)||0]);res.json({ok:true})});
 app.put('/api/reorder',auth,async(req,res)=>{const ids=(req.body?.ids||[]).map(Number).filter(Number.isInteger);await q('UPDATE records r SET position=x.n FROM unnest($1::int[]) WITH ORDINALITY x(id,n) WHERE r.id=x.id',[ids]);res.json({ok:true})});
 app.put('/api/settings',auth,async(req,res)=>{await q('UPDATE settings SET data=$1',[clean(req.body,SET)]);res.json({ok:true})});
+app.post('/api/upload',auth,async(req,res)=>{const m=/^data:(image\/(?:jpeg|png));base64,([A-Za-z0-9+/=]+)$/.exec(String(req.body?.image||''));if(!m)return fail(res,'Imagen no válida');const buf=Buffer.from(m[2],'base64');if(!buf.length||buf.length>2*1024*1024)return fail(res,'La foto es demasiado grande (máx. 2 MB)');const jpg=buf.length>3&&buf[0]===255&&buf[1]===216&&buf[2]===255;const png=buf.length>8&&buf.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex'));if(!(m[1]==='image/jpeg'&&jpg||m[1]==='image/png'&&png))return fail(res,'El formato de la foto no es válido');const id=crypto.randomBytes(16).toString('hex');await q('INSERT INTO images(id,data,mime) VALUES($1,$2,$3)',[id,buf,m[1]]);res.json({url:'/api/images/'+id})});
+app.get('/api/images/:id',async(req,res)=>{if(!/^[a-f0-9]{32}$/.test(req.params.id))return fail(res,'Imagen no encontrada',404);const r=await q('SELECT data,mime FROM images WHERE id=$1',[req.params.id]);if(!r.length)return fail(res,'Imagen no encontrada',404);res.set({'Content-Type':r[0].mime,'Cache-Control':'public, max-age=31536000, immutable'});res.send(r[0].data)});
 const pub=path.join(__dirname,'public'),esc=s=>String(s||'').replace(/[&<>"']/g,c=>`&#${c.charCodeAt(0)};`);
 app.get(['/','/admin'],async(req,res)=>{const s=await settings();if(req.path!=='/')res.set('X-Robots-Tag','noindex');
  res.send(fs.readFileSync(path.join(pub,'index.html'),'utf8').replace(/\{\{(\w+)\}\}/g,(m,k)=>k==='nonce'?res.locals.nonce:esc(k==='favicon'?s.favicon||'data:,':s[k])))});
