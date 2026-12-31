@@ -59,6 +59,7 @@ input[type=file]::file-selector-button:hover{filter:brightness(.92)}
 <body><div id="app">Cargando…</div><div id="toast" role="status"></div>
 <script nonce="{{nonce}}">
 const $=s=>document.querySelector(s);
+let visitSent=false;
 function h(tag,props={},...kids){const e=document.createElement(tag);Object.assign(e,props);e.append(...kids.flat().filter(k=>k||k===0));return e}
 async function api(url,method='GET',body){const r=await fetch('/api/'+url,{method,headers:{'Content-Type':'application/json','X-ZX':'1'},body:body&&JSON.stringify(body)}),d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||'No se pudo completar');return d}
 const ICONS={share:'M8 12l8-5M8 12l8 5M5 12h.1M18 6h.1M18 18h.1',code:'M8 6l-6 6 6 6M16 6l6 6-6 6',globe:'M12 3a9 9 0 100 18 9 9 0 000-18M3 12h18M12 3c4 4 4 14 0 18M12 3c-4 4-4 14 0 18',mail:'M3 6h18v12H3zM3 7l9 7 9-7',play:'M7 4l13 8-13 8z',camera:'M3 7h5l2-3h4l2 3h5v13H3zM12 10a3.5 3.5 0 100 7 3.5 3.5 0 000-7',game:'M6 8h12l3 10-4-2H7l-4 2zM8 11v3M7 12h3M16 12h.1',star:'M12 3l3 6 6 1-4 5 1 6-6-3-6 3 1-6-4-5 6-1z'};
@@ -86,12 +87,12 @@ function render(){const s=D.settings,c=D.categories.find(x=>'#c'+x.id===location
   h('section',{className:'about'},Object.entries(labels).filter(([k])=>s[k]).map(([k,l])=>h('div',{},h('h3',{textContent:l}),h('p',{textContent:s[k]})))),
   s.featured?h('section',{className:'card'},h('h2',{textContent:'Proyecto destacado'}),s.featured.image&&photo(s.featured.image),h('h3',{textContent:s.featured.title}),s.featured.description&&h('p',{textContent:s.featured.description}),s.featured.status&&h('small',{textContent:s.featured.status}),s.featured.url&&h('p',{},h('a',{href:s.featured.url,rel:'noopener noreferrer',textContent:'Abrir proyecto'}))):'',
   h('section',{},h('h2',{textContent:'ZAYNX Digital Timeline'}),h('ol',{className:'timeline'},D.events.map(e=>e.sealed?capsule(e):h('li',{},h('time',{textContent:e.date}),h('h3',{textContent:e.title}),e.tag&&h('small',{textContent:e.tag}),h('p',{textContent:e.description}),e.image&&photo(e.image))))))}
-api('public').then(async d=>{D=d;D.guestbook=await api('guestbook');onhashchange=render;render()}).catch(e=>$('#app').textContent=e.message+'. Recarga la página.');
+api('public').then(async d=>{D=d;D.guestbook=await api('guestbook');if(!visitSent){visitSent=true;api('visit','POST').catch(()=>{})}onhashchange=render;render()}).catch(e=>$('#app').textContent=e.message+'. Recarga la página.');
 }
 function adminPage(){
 document.title='ZAYNX · Control';
 let D,view='Inicio',query='',filter='';
-const app=$('#app'),VIEWS=[['Inicio','star','Resumen de tu plataforma'],['Publicaciones','play','Crea, edita y elimina tu contenido'],['Categorías','share','Los apartados de tu página'],['Timeline','code','Tu historia digital; una fecha futura crea una cápsula sellada'],['Novedades','star','Publica noticias en su propio espacio'],['Libro de visitas','mail','Modera los mensajes recibidos'],['Configuración','globe','Textos, imágenes, colores y SEO'],['Cuenta','mail','Tu acceso de administrador']];
+const app=$('#app'),VIEWS=[['Inicio','star','Resumen de tu plataforma'],['Publicaciones','play','Crea, edita y elimina tu contenido'],['Categorías','share','Los apartados de tu página'],['Timeline','code','Tu historia digital; una fecha futura crea una cápsula sellada'],['Novedades','star','Publica noticias en su propio espacio'],['Libro de visitas','mail','Modera los mensajes recibidos'],['Estadísticas','star','Visitas generales, sin seguimiento de personas'],['Configuración','globe','Textos, imágenes, colores y SEO'],['Cuenta','mail','Tu acceso de administrador']];
 const NAMES={title:'Título',body:'Texto de la novedad',description:'Descripción',url:'Enlace principal',download:'Enlace de descarga',image:'Imagen (URL o galería)',date:'Fecha',tag:'Etiqueta',status:'Disponibilidad',name:'Nombre visible',bio:'Descripción personal',phrase:'Frase personal',activities:'Actividades en Internet',interests:'Gustos e intereses',skills:'Habilidades',creative:'Trabajo creativo',goals:'Objetivos',seoTitle:'Título del navegador',seoDescription:'Descripción para buscadores',cover:'Imagen de portada (URL o galería)',favicon:'Icono de pestaña (URL o galería)',username:'Usuario',password:'Contraseña',confirm:'Confirmar contraseña',key:'Clave de instalación',nowText:'Qué estoy haciendo ahora',featuredId:'Proyecto destacado'};
 const HELP={url:'Empieza por https://, mailto: o tel:',download:'Opcional. Muestra un botón «Descargar».',image:'Pega un enlace https:// o elige una foto desde tu galería. Se guarda en Neon.',status:'Ejemplo: Disponible, En desarrollo.'};
 const toast=(m,bad)=>{const t=$('#toast');t.textContent=m;t.className=bad?'show bad':'show';setTimeout(()=>t.className='',3500)};
@@ -135,7 +136,26 @@ function list(kind){const box=h('div',{className:'entries'});
  return[h('div',{className:'toolbar'},button('+ Crear',()=>edit(kind),'primary'),h('input',{placeholder:'Buscar por título',value:query,ariaLabel:'Buscar',oninput:e=>{query=e.target.value;paint()}}),kind==='item'&&h('select',{ariaLabel:'Filtrar por categoría',onchange:e=>{filter=e.target.value;paint()}},h('option',{value:'',textContent:'Todas las categorías'}),cats().map(c=>h('option',{value:c.id,textContent:c.data.title,selected:c.id===+filter})))),box]}
 const go=v=>{view=v;query='';filter='';draw();scrollTo(0,0)};
 function guestAdmin(){const box=h('div',{className:'entries'});api('admin/guestbook').then(rows=>{const cards=rows.map(g=>h('article',{className:'entry'},h('div',{className:'info'},h('b',{textContent:g.name}),h('span',{className:'badge'+(g.approved?' live':''),textContent:g.approved?'Aprobado':'Pendiente'}),h('p',{textContent:g.message}),h('small',{textContent:new Date(g.created_at).toLocaleString('es-MX')})),h('div',{className:'actions'},!g.approved&&button('Aprobar',()=>run(()=>api('admin/guestbook/'+g.id+'/approve','POST',{})),'primary'),button('Eliminar',()=>run(()=>api('admin/guestbook/'+g.id,'DELETE')),'danger'))));box.replaceChildren(...(cards.length?cards:[h('p',{textContent:'No hay mensajes en el libro de visitas.'})]))}).catch(e=>toast(e.message,true));return box}
+function statsView(){
+ const box=h('p',{textContent:'Cargando estadísticas…'});
+ api('admin/stats').then(s=>{
+  const cards=h('div',{className:'stats'},[['Total de visitas',s.total],['Hoy',s.today],['Mensajes pendientes',s.pendingGuestbook]].map(([label,value])=>h('div',{className:'card'},h('strong',{textContent:Number(value)||0}),h('p',{textContent:label}))));
+  const days=h('div',{className:'entries'});
+  if(!s.total)days.append(h('p',{textContent:'Sin datos todavía.'}));
+  else{
+   const max=Math.max(1,...s.last7.map(x=>Number(x.count)||0));
+   for(const item of s.last7){
+    const count=Number(item.count)||0;
+    const bar=h('div',{style:`height:8px;width:${Math.max(count?3:0,100*count/max)}%;max-width:100%;background:var(--g);border-radius:8px`});
+    days.append(h('div',{className:'row'},h('div',{},h('b',{textContent:new Date(item.day+'T12:00:00').toLocaleDateString('es-MX',{weekday:'short',day:'numeric',month:'short'})}),bar,h('small',{textContent:String(count)}))));
+   }
+  }
+  box.replaceChildren(cards,h('h2',{textContent:'Últimos 7 días'}),days);
+ }).catch(e=>box.textContent=e.message);
+ return box
+}
 function body(){const all=D.records,n=f=>all.filter(f).length;
+ if(view==='Estadísticas')return statsView();
  if(view==='Inicio')return[h('div',{className:'stats'},[['Publicaciones',n(r=>r.kind==='item')],['Categorías',n(r=>r.kind==='category')],['Eventos',n(r=>r.kind==='event')],['Ocultos',n(r=>!r.visible)]].map(([t,v])=>h('div',{className:'card'},h('strong',{textContent:v}),h('p',{textContent:t})))),h('h2',{textContent:'Acciones rápidas'}),h('div',{className:'toolbar'},button('+ Nueva publicación',()=>edit('item'),'primary'),button('+ Nuevo acontecimiento',()=>edit('event')),button('Editar mis textos',()=>go('Configuración'))),h('h2',{textContent:'Últimas publicaciones'}),h('div',{className:'entries'},all.filter(r=>r.kind==='item').sort((a,b)=>b.id-a.id).slice(0,3).map(card))];
  if(view==='Publicaciones')return list('item');if(view==='Categorías')return list('category');if(view==='Timeline')return list('event');if(view==='Novedades')return list('news');if(view==='Libro de visitas')return guestAdmin();
  if(view==='Configuración'){const keys=[['Tu presentación',['name','bio','phrase','cover','nowText']],['Sobre ti',['activities','interests','skills','creative','goals']],['Buscadores y pestaña',['seoTitle','seoDescription','favicon']],['Colores de la página',['themeBg','themeSurface','themeBorder','themeText','themeMuted','themeAccent']]];
